@@ -1,0 +1,11 @@
+{
+  "description": "I’m interested in how teams make decisions about search, ranking, ads, and applied AI in marketplaces. Show me posts that explain what they tried, the tradeoffs, and what happened. Skip announcements and generic tutorials.",
+  "topics": ["search", "retrieval", "ranking", "ranker", "recommendations", "ads", "advertising", "bidding", "auction", "AI", "LLM", "LLMs", "machine learning", "deep learning"],
+  "required": [
+    ["marketplace", "marketplaces", "buyer", "buyers", "seller", "sellers", "shoppers", "merchants", "restaurant orders", "ride requests", "e-commerce"],
+    ["tested", "tried", "experimented", "A/B test", "compared", "replaced", "trained", "deployed", "chose"],
+    ["tradeoff", "tradeoffs", "trade-off", "trade-offs", "versus", "baseline", "but", "whereas", "instead of", "at the cost of"],
+    ["improved", "reduced", "increased", "decreased", "outperformed", "underperformed", "regressed", "failed", "halved", "doubled", "no improvement", "no change", "reached parity"]
+  ],
+  "exclude_titles": ["announcing", "announcement", "introducing", "now available", "getting started", "tutorial", "step-by-step guide", "beginner's guide"]
+}

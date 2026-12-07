@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+import preferences
 from listings import ListingParser
 
 ROOT = Path(__file__).resolve().parent
@@ -114,7 +115,7 @@ def classify(title, description):
     return tuple(matches), score
 
 
-def parse_feed(data, source):
+def parse_feed(data, source, match=classify):
     if len(data) > MAX_BYTES:
         raise ValueError("feed exceeds size limit")
     if re.search(rb"<!\s*(DOCTYPE|ENTITY)", data, re.I) or b"\0" in data:
@@ -135,9 +136,9 @@ def parse_feed(data, source):
         )
         link = clean_url(urljoin(source["feed"], raw_link)) if raw_link else None
         date = when(field(node, "published", "pubDate", "date", "updated"))
-        desc = plain(field(node, "summary", "description", "content", "encoded"))
+        desc = " ".join(plain(field(node, name)) for name in ("summary", "description", "content", "encoded")).strip()
         if title and link and date:
-            topics, score = classify(title, desc)
+            topics, score = match(title, desc)
             yield Entry(title, link, source["name"], date, topics, score)
 
 
@@ -163,7 +164,7 @@ def fetch(source):
         return data
 
 
-def listing_entries(data, source, layout):
+def listing_entries(data, source, layout, match=classify):
     parser = ListingParser(layout, source["site"])
     parser.feed(data.decode("utf-8"))
     parser.close()
@@ -171,22 +172,22 @@ def listing_entries(data, source, layout):
     for link, (title, date) in parser.posts.items():
         url = clean_url(link)
         if url:
-            topics, score = classify(title, "")
+            topics, score = match(title, "")
             entries.append(Entry(title, url, source["name"], date, topics, score))
     if not entries:
         raise ValueError("no dated article cards found")
     return entries
 
 
-def scan(source):
+def scan(source, match=classify):
     if source.get("listing"):
-        return listing_entries(fetch(source), source, source["listing"]), ""
+        return listing_entries(fetch(source), source, source["listing"], match), ""
     try:
-        return list(parse_feed(fetch(source), source)), ""
+        return list(parse_feed(fetch(source), source, match)), ""
     except (OSError, ValueError, ET.ParseError):
         if not source.get("fallback"):
             raise
-    entries = listing_entries(fetch({"site": source["fallback"]}), source, "feeder")
+    entries = listing_entries(fetch({"site": source["fallback"]}), source, "feeder", match)
     return entries, " (via Feeder index)"
 
 
@@ -243,7 +244,13 @@ def main(argv=None):
     p.add_argument("--seen", type=Path, help="Read URL history from this local JSON file.")
     p.add_argument("--remember", action="store_true", help="Record shortlisted URLs after writing output.")
     p.add_argument("--output", type=Path)
+    p.add_argument("--profile", help="Reader profile name (defaults to default if saved).")
+    p.add_argument("--set-preferences", metavar="TEXT", help="Save preferences for this profile and exit.")
+    p.add_argument("--rules", type=Path, help="Use local JSON rules when saving, without calling a model.")
+    p.add_argument("--show-preferences", action="store_true", help="Show the selected profile and its rules.")
     a = p.parse_args(argv)
+    if a.rules and a.set_preferences is None:
+        p.error("--rules requires --set-preferences")
     if a.days < 1 or a.limit < 1:
         p.error("--days and --limit must be positive")
     if a.remember and not (a.output and a.seen):
@@ -251,6 +258,26 @@ def main(argv=None):
     if a.seen and a.output and a.seen.resolve() == a.output.resolve():
         p.error("--output and --seen must be different files")
     try:
+        path = preferences.profile_path(a.profile or "default")
+        if a.set_preferences is not None:
+            description = a.set_preferences.strip()
+            if not description:
+                raise ValueError("describe your preferences before saving")
+            rules = (preferences.validate(json.loads(a.rules.read_text())) if a.rules
+                     else preferences.compile_description(description))
+            rules["description"] = description
+            atomic(path, json.dumps(rules, indent=2, ensure_ascii=False) + "\n")
+            print(f"Saved preferences to {path}")
+            return 0
+        match = classify
+        if not a.list_sources and (a.profile or a.show_preferences or path.exists()):
+            if not path.exists():
+                raise ValueError(f"no saved profile at {path}; use --set-preferences first")
+            rules = json.loads(path.read_text())
+            match = preferences.classifier(rules)
+            if a.show_preferences:
+                print(json.dumps(rules, indent=2, ensure_ascii=False))
+                return 0
         sources = json.loads(a.sources.read_text(encoding="utf-8"))
         if a.source:
             ids = set(a.source)
@@ -273,7 +300,7 @@ def main(argv=None):
                 manual += 1
                 continue
             try:
-                parsed, note = scan(source)
+                parsed, note = scan(source, match)
                 entries.extend(parsed)
                 passed += 1
                 checks.append(f"{source['name']}: {len(parsed)} dated entries{note}")

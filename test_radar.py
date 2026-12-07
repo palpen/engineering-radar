@@ -1,4 +1,6 @@
+import io
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -24,6 +26,42 @@ ATOM = b"""<feed xmlns="http://www.w3.org/2005/Atom">
 
 
 class RadarTest(unittest.TestCase):
+    def setUp(self):
+        config = tempfile.TemporaryDirectory()
+        self.addCleanup(config.cleanup)
+        env = patch.dict(os.environ, {"XDG_CONFIG_HOME": config.name})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_freeform_setup_persists_provider_rules(self):
+        rules = {"topics": ["queues"], "required": [["failed"]], "exclude_titles": ["tutorial"]}
+        reply = {"choices": [{"message": {"content": json.dumps(rules)}}]}
+        stream = io.BytesIO(json.dumps(reply).encode())
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "fixture"}), patch.object(
+                radar.preferences, "urlopen", return_value=stream) as provider:
+            self.assertEqual(radar.main(["--set-preferences", "Show me queue failures"]), 0)
+        payload = json.loads(provider.call_args.args[0].data)
+        self.assertEqual(payload["messages"][-1]["content"], "Show me queue failures")
+        stored = json.loads(radar.preferences.profile_path("default").read_text())
+        self.assertEqual(stored, dict(rules, description="Show me queue failures"))
+
+    def test_saved_profiles_filter_cli_results_independently(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            registry, rules, out = (base / n for n in ("sources", "rules", "out"))
+            registry.write_text(json.dumps([SOURCE]))
+            args = ["--sources", str(registry), "--output", str(out)]
+            for name, term in [("default", "evaluation"), ("storage", "database")]:
+                rules.write_text(json.dumps({"topics": [term], "required": [], "exclude_titles": []}))
+                self.assertEqual(radar.main(["--profile", name, "--set-preferences", term,
+                                             "--rules", str(rules)]), 0)
+            feed = ATOM.replace(b"2026-12-03T19:00:00Z", datetime.now(timezone.utc).isoformat().encode())
+            with patch.object(radar, "fetch", return_value=feed):
+                self.assertEqual(radar.main(args), 0)
+                self.assertIn("LLM evaluation", out.read_text())
+                self.assertEqual(radar.main(args + ["--profile", "storage"]), 0)
+                self.assertIn("No unseen matching entries", out.read_text())
+
     def test_rss_date_url_and_topic_ranking(self):
         result = list(radar.parse_feed(RSS, SOURCE))
         self.assertEqual(len(result), 1)
@@ -45,6 +83,24 @@ class RadarTest(unittest.TestCase):
         self.assertEqual(radar.select([a, r], seen=[r.url], **kw), [a])
         self.assertEqual(radar.select([a, r], seen=[], now=NOW, days=1, limit=5), [r])
         self.assertEqual(radar.select([a, r], seen=[], now=NOW, days=14, limit=1), [a])
+
+    def test_editorial_preferences(self):
+        match = radar.preferences.classifier(json.loads((radar.ROOT / "marketplace.json").read_text()))
+        title = "Marketplace search"
+        attempt = "We tried semantic retrieval."
+        tradeoff = "It cost more than the baseline."
+        result = "Repeat purchases increased."
+        description = " ".join((attempt, tradeoff, result))
+        self.assertGreater(match(title, description)[1], 0)
+        for heading, body in [
+            ("Introducing marketplace search", description),
+            ("Marketplace search tutorial", description),
+            ("Internal wiki search", description),
+            ("Marketplace logging", "We tested batching against the baseline and reduced cost."),
+            (title, tradeoff + result), (title, attempt + result), (title, attempt + tradeoff),
+        ]:
+            with self.subTest(heading=heading, body=body):
+                self.assertEqual(match(heading, body)[1], 0)
 
     def test_tracking_removed_but_meaningful_parameters_kept(self):
         self.assertEqual(radar.clean_url("https://EXAMPLE.org/post?q=9&utm_medium=rss#intro"),
