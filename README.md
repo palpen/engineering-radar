@@ -13,7 +13,9 @@ python3 radar.py --source yelp --source meta --output output/candidates.md
 python3 -m unittest discover -v
 ```
 
-The publisher list is in [sources.json](sources.json). Entries with a `feed` are polled over HTTPS, at most once per source during a scan, excluding normal redirects. Other entries, including the [Netflix TechBlog archive](https://netflixtechblog.com/all), are listed for manual review. A blocked or broken feed is reported, not retried or treated as empty. Exit status 1 means no selected feed could be read; 2 means invalid input or a local error.
+Each run checks all 19 publishers in the [source list](sources.json) unless you select individual sources. Sixteen have RSS or Atom feeds. Uber, LinkedIn, and Anthropic are scanned from dated article cards on their public engineering pages. OpenAI’s news feed is filtered to its Engineering category.
+
+If DoorDash’s engineering feed fails, the scanner tries [Feeder’s public DoorDash index](https://feeder.co/discover/294025c9c8/careersatdoordash-com-engineering-blog). That index can lag the publisher. The coverage report identifies when Feeder supplied the links and shows how many dated entries each source returned before shortlist filtering. Exit status 1 means every selected source failed and 2 means invalid input or a local error.
 
 ## Selection and history
 

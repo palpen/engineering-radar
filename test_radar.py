@@ -78,6 +78,25 @@ class RadarTest(unittest.TestCase):
                 self.assertEqual(radar.main(args), 0)
                 self.assertIn("No unseen matching entries", report.read_text())
 
+    def test_listing_layouts_keep_titles_links_and_dates_together(self):
+        cards = {
+            "uber": '<div data-testid="newsroom-article-feed-card"><div><a href="/post">Ranking</a></div><div>December 3, 2026</div><a href="/post"></a></div>',
+            "linkedin": '<li class="grid-post"><a href="/topic">Topic</a><a class="grid-post__link" href="/post">Ranking</a><p>Dec 3, 2026</p></li>',
+            "anthropic": '<article data-listing-row="1"><time>Dec 3, 2026</time><h3><a href="/post">Ranking</a></h3></article>',
+            "feeder": '<li class="dfp-post"><a href="/post">Ranking\n Engineering</a><time datetime="2026-12-03T00:00:00Z">recently</time></li>',
+        }
+        for layout, card in cards.items():
+            with self.subTest(layout=layout):
+                entry, = radar.listing_entries((card * 2).encode(), SOURCE, layout)
+                self.assertEqual((entry.title, entry.url, entry.date.day), ("Ranking", "https://example.org/post", 3))
+                with self.assertRaises(ValueError):
+                    radar.listing_entries(b"<html>Changed layout</html>", SOURCE, layout)
+
+    def test_news_feed_category_filter(self):
+        data = RSS.replace(b"<item>", b"<item><category>Engineering</category>", 1)
+        self.assertEqual(len(list(radar.parse_feed(data, dict(SOURCE, category="Engineering")))), 1)
+        self.assertEqual(list(radar.parse_feed(data, dict(SOURCE, category="Product"))), [])
+
     def test_failed_feed_is_reported_separately(self):
         with tempfile.TemporaryDirectory() as d:
             src, out = Path(d) / "sources.json", Path(d) / "report.md"

@@ -14,6 +14,8 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from listings import ListingParser
+
 ROOT = Path(__file__).resolve().parent
 MAX_BYTES = 2 * 1024 * 1024
 STOP_TRACKING = {"fbclid", "gclid", "mc_cid", "mc_eid"}
@@ -120,7 +122,12 @@ def parse_feed(data, source):
     root = ET.fromstring(data)
     if tag(root) not in ("rss", "feed", "RDF"):
         raise ValueError("expected RSS or Atom")
-    for node in list(el for el in root.iter() if tag(el) in ("item", "entry"))[:200]:
+    nodes = (el for el in root.iter() if tag(el) in ("item", "entry"))
+    if source.get("category"):
+        nodes = (node for node in nodes if any(
+            tag(el) == "category" and (el.get("term") or el.text) == source["category"] for el in node
+        ))
+    for node in list(nodes)[:200]:
         title = plain(field(node, "title"))
         raw_link = next(
             ((el.attrib.get("href") or el.text or "").strip() for el in node
@@ -142,15 +149,45 @@ class HTTPSOnly(HTTPRedirectHandler):
 
 
 def fetch(source):
-    feed = source["feed"]
+    feed = source.get("feed") or source["site"]
     if clean_url(feed) is None:
         raise ValueError("expected an HTTPS feed URL")
     req = Request(feed, headers={
         "User-Agent": "EngineeringRadar/0.1",
-        "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml",
+        "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html",
     })
     with build_opener(HTTPSOnly()).open(req, timeout=8) as res:
-        return res.read(MAX_BYTES + 1)
+        data = res.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError("source exceeds size limit")
+        return data
+
+
+def listing_entries(data, source, layout):
+    parser = ListingParser(layout, source["site"])
+    parser.feed(data.decode("utf-8"))
+    parser.close()
+    entries = []
+    for link, (title, date) in parser.posts.items():
+        url = clean_url(link)
+        if url:
+            topics, score = classify(title, "")
+            entries.append(Entry(title, url, source["name"], date, topics, score))
+    if not entries:
+        raise ValueError("no dated article cards found")
+    return entries
+
+
+def scan(source):
+    if source.get("listing"):
+        return listing_entries(fetch(source), source, source["listing"]), ""
+    try:
+        return list(parse_feed(fetch(source), source)), ""
+    except (OSError, ValueError, ET.ParseError):
+        if not source.get("fallback"):
+            raise
+    entries = listing_entries(fetch({"site": source["fallback"]}), source, "feeder")
+    return entries, " (via Feeder index)"
 
 
 def select(entries, *, now, days, seen, limit):
@@ -173,12 +210,12 @@ def esc(value):
 
 def render(picks, checks, archive_count, today):
     lines = ["# Engineering Radar candidates", "", today.isoformat(), "",
-             "Links ranked from feed metadata, not article summaries. Review the original before publishing.", ""]
+             "Links ranked from feed and listing metadata. Review the original before publishing.", ""]
     for e in picks:
         lines.extend([f"- [{esc(e.title)}](<{e.url}>) · {esc(e.source)} · {e.date.date().isoformat()}",
                       f"  Topics: {', '.join(e.topics)}."])
     if not picks:
-        lines.append("No unseen matching entries from the feeds that could be read.")
+        lines.append("No unseen matching entries from the sources that could be read.")
     lines.extend(["", "## Coverage", "", *[f"- {esc(line)}" for line in checks],
                   f"- {archive_count} selected registry sources are manual only, not checked by this command."])
     return "\n".join(lines) + "\n"
@@ -223,7 +260,7 @@ def main(argv=None):
             sources = [s for s in sources if s["id"] in ids]
         if a.list_sources:
             for s in sources:
-                print(f"{s['id']}\t{'RSS' if s.get('feed') else 'manual'}\t{s['site']}")
+                print(f"{s['id']}\t{'RSS' if s.get('feed') else 'listing' if s.get('listing') else 'manual'}\t{s['site']}")
             return 0
         seen = json.loads(a.seen.read_text(encoding="utf-8")) if a.seen and a.seen.exists() else []
         if not isinstance(seen, list) or not all(isinstance(x, str) for x in seen):
@@ -232,14 +269,14 @@ def main(argv=None):
         entries, checks = [], []
         manual = passed = 0
         for source in sources:
-            if not source.get("feed"):
+            if not (source.get("feed") or source.get("listing")):
                 manual += 1
                 continue
             try:
-                parsed = list(parse_feed(fetch(source), source))
+                parsed, note = scan(source)
                 entries.extend(parsed)
                 passed += 1
-                checks.append(f"{source['name']}: {len(parsed)} dated entries")
+                checks.append(f"{source['name']}: {len(parsed)} dated entries{note}")
             except (OSError, ValueError, ET.ParseError) as exc:
                 checks.append(f"{source['name']}: unavailable ({getattr(exc, 'code', type(exc).__name__)})")
         picks = select(entries, now=now, days=a.days, seen=seen, limit=a.limit)
